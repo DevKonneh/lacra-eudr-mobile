@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:http/http.dart' as http;
 import '../models/login_response_model.dart';
 import '../models/farmer_registration_model.dart';
@@ -58,7 +58,22 @@ class ApiService {
     try {
       final url = '$baseUrl/auth/login';
       final headers = {'Content-Type': 'application/json'};
-      final body = jsonEncode({'email': email, 'password': password});
+      // Sent so the backend's SignInAttempt record shows a confident
+      // platform label (Monitoring feature) instead of guessing from the
+      // User-Agent header, which is unreliable for WebView-embedded
+      // builds. kIsWeb check must come first since Flutter Web also
+      // reports Platform.isAndroid == false correctly, but checking
+      // dart:io Platform at all on web throws.
+      final platform = kIsWeb
+          ? 'Web'
+          : (Platform.isAndroid
+                ? 'Android'
+                : (Platform.isIOS ? 'iOS' : 'Mobile'));
+      final body = jsonEncode({
+        'email': email,
+        'password': password,
+        'platform': platform,
+      });
 
       _log('API REQUEST - Inspector Login: POST $url (email: $email)');
 
