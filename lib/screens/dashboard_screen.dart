@@ -286,6 +286,17 @@ class _DashboardScreenState extends State<DashboardScreen>
         ),
         centerTitle: false,
         actions: [
+          // Self-reported field check-in/check-out (Monitoring feature) -
+          // visible to every authenticated user, since any enumerator may
+          // report their own presence (matches the backend's unrestricted
+          // authMiddleware() on /field-events/check-in|check-out).
+          IconButton(
+            icon: const Icon(Icons.my_location_outlined),
+            onPressed: () {
+              Navigator.of(context).pushNamed(AppRoutes.checkInOut);
+            },
+            tooltip: 'Check In / Out',
+          ),
           // Admin-only: create new Inspector accounts from the field, since
           // multiple people use this app and admins need a quick way to
           // provision logins without the web admin panel.

@@ -474,11 +474,47 @@ class OfflineSyncService {
 
     await _saveItems(prefs, key, finalQueue);
 
+    // Best-effort: tell the backend how this sync cycle went, including a
+    // final call with pendingCount: 0 once the queue is fully drained (see
+    // ApiService.reportSyncStatus doc comment for why this must not be
+    // skipped just because the queue is now empty) - this is what the
+    // admin panel's Enumerator Monitoring "Sync Status" column reads from.
+    // Never allowed to affect the actual sync result returned to the UI.
+    unawaited(
+      _reportSyncStatus(
+        pendingCount: finalQueue.length,
+        success: failed == 0,
+        syncError: failed > 0 ? 'Failed to sync $failed item(s)' : null,
+      ),
+    );
+
     return OfflineSyncResult(
       synced: synced,
       failed: failed,
       remaining: finalQueue.length,
     );
+  }
+
+  /// Best-effort wrapper around [ApiService.reportSyncStatus] - never
+  /// throws, matching [_reportShadowRecord]'s philosophy that this
+  /// visibility signal must never interfere with the actual local-queue
+  /// sync flow.
+  Future<void> _reportSyncStatus({
+    required int pendingCount,
+    bool? success,
+    String? syncError,
+  }) async {
+    try {
+      final token = await _authService.getToken();
+      await _apiService.reportSyncStatus(
+        pendingCount: pendingCount,
+        success: success,
+        syncError: syncError,
+        authToken: token,
+      );
+    } catch (e) {
+      _log('Could not report sync status: $e');
+    }
   }
 
   /// Convenience wrapper to retry exactly one failed item (task spec

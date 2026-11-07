@@ -10,4 +10,5 @@ class AppRoutes {
   static const String drafts = '/drafts';
   static const String offlineSubmissions = '/offline-submissions';
   static const String profile = '/profile';
+  static const String checkInOut = '/check-in-out';
 }

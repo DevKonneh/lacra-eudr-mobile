@@ -1238,4 +1238,241 @@ class ApiService {
       throw Exception(_networkUnreachableMessage);
     }
   }
+
+  /// Shared implementation for [checkIn]/[checkOut] - POST
+  /// /field-events/check-in or /field-events/check-out. The backend always
+  /// derives the enumerator from the auth token (never from this body), and
+  /// silently no-ops a retried [eventId] rather than creating a duplicate
+  /// row, so this is safe to call again with the same [eventId] after a
+  /// timeout/connectivity failure without risking a double check-in.
+  ///
+  /// [latitude]/[longitude]/[gpsAccuracyM] should only ever be passed for a
+  /// check-in attempt - the backend ignores them entirely for check-out,
+  /// and the field app itself should not even attempt a GPS read for a
+  /// check-out (per the "check-out works without GPS" requirement), so
+  /// callers simply omit them when checking out.
+  Future<Map<String, dynamic>> _postFieldEvent({
+    required String path,
+    required String eventId,
+    double? latitude,
+    double? longitude,
+    double? gpsAccuracyM,
+    DateTime? capturedAt,
+    String? assignmentContext,
+    required String? authToken,
+  }) async {
+    try {
+      final url = '$baseUrl/field-events/$path';
+      final headers = {'Content-Type': 'application/json'};
+      if (authToken != null) {
+        headers['Authorization'] = 'Bearer $authToken';
+      }
+
+      _log('API REQUEST - Field Event ($path): POST $url ($eventId)');
+
+      final response = await http
+          .post(
+            Uri.parse(url),
+            headers: headers,
+            body: jsonEncode({
+              'eventId': eventId,
+              if (latitude != null) 'latitude': latitude,
+              if (longitude != null) 'longitude': longitude,
+              if (gpsAccuracyM != null) 'gpsAccuracyM': gpsAccuracyM,
+              'capturedAt': (capturedAt ?? DateTime.now()).toIso8601String(),
+              if (assignmentContext != null)
+                'assignmentContext': assignmentContext,
+            }),
+          )
+          .timeout(_requestTimeout);
+
+      _log('API RESPONSE - Field Event ($path): ${response.statusCode}');
+
+      final jsonData = jsonDecode(response.body) as Map<String, dynamic>;
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return jsonData;
+      } else {
+        final errors = jsonData['errors'];
+        final message = jsonData['message'] as String?;
+        throw Exception(
+          (errors is List && errors.isNotEmpty)
+              ? errors.join(', ')
+              : (message ?? 'Failed to record field event'),
+        );
+      }
+    } on TimeoutException {
+      throw Exception(_networkUnreachableMessage);
+    } on SocketException {
+      throw Exception(_networkUnreachableMessage);
+    } catch (e) {
+      if (e is Exception) {
+        rethrow;
+      }
+      throw Exception(_networkUnreachableMessage);
+    }
+  }
+
+  /// Calls POST /field-events/check-in. GPS fields are optional - a denied
+  /// location permission or failed GPS read must not block check-in, so
+  /// callers should simply omit latitude/longitude/gpsAccuracyM in that
+  /// case rather than treating it as an error.
+  Future<Map<String, dynamic>> checkIn({
+    required String eventId,
+    double? latitude,
+    double? longitude,
+    double? gpsAccuracyM,
+    DateTime? capturedAt,
+    String? assignmentContext,
+    required String? authToken,
+  }) {
+    return _postFieldEvent(
+      path: 'check-in',
+      eventId: eventId,
+      latitude: latitude,
+      longitude: longitude,
+      gpsAccuracyM: gpsAccuracyM,
+      capturedAt: capturedAt,
+      assignmentContext: assignmentContext,
+      authToken: authToken,
+    );
+  }
+
+  /// Calls POST /field-events/check-out. Deliberately has no GPS
+  /// parameters at all - the backend ignores any GPS fields on a
+  /// CHECK_OUT body, and the app itself should never attempt a GPS read
+  /// just to check out.
+  Future<Map<String, dynamic>> checkOut({
+    required String eventId,
+    DateTime? capturedAt,
+    String? assignmentContext,
+    required String? authToken,
+  }) {
+    return _postFieldEvent(
+      path: 'check-out',
+      eventId: eventId,
+      capturedAt: capturedAt,
+      assignmentContext: assignmentContext,
+      authToken: authToken,
+    );
+  }
+
+  /// Calls POST /offline-submissions/sync-status so the backend's
+  /// Enumerator Monitoring view has an up-to-date picture of this device's
+  /// local sync queue. Per the approved spec, this must be called on every
+  /// sync-cycle attempt - including a final call with pendingCount: 0 once
+  /// the queue is fully drained - otherwise admin visibility would stay
+  /// stuck showing the last nonzero count forever. `lastPendingReportedAt`
+  /// on the server is set from the server's OWN receipt time, not any
+  /// timestamp sent here.
+  ///
+  /// Best-effort by design, matching [reportOfflineSubmission]: callers
+  /// should not treat a failure here as fatal to the actual local sync
+  /// flow, only to this visibility signal.
+  Future<void> reportSyncStatus({
+    required int pendingCount,
+    bool? success,
+    String? syncError,
+    required String? authToken,
+  }) async {
+    try {
+      final url = '$baseUrl/offline-submissions/sync-status';
+      final headers = {'Content-Type': 'application/json'};
+      if (authToken != null) {
+        headers['Authorization'] = 'Bearer $authToken';
+      }
+
+      _log(
+        'API REQUEST - Report Sync Status: POST $url '
+        '(pendingCount: $pendingCount)',
+      );
+
+      final response = await http
+          .post(
+            Uri.parse(url),
+            headers: headers,
+            body: jsonEncode({
+              'pendingCount': pendingCount,
+              if (success != null) 'success': success,
+              if (syncError != null) 'syncError': syncError,
+            }),
+          )
+          .timeout(_requestTimeout);
+
+      _log('API RESPONSE - Report Sync Status: ${response.statusCode}');
+
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        final jsonData = jsonDecode(response.body) as Map<String, dynamic>;
+        final errors = jsonData['errors'];
+        final message = jsonData['message'] as String?;
+        throw Exception(
+          (errors is List && errors.isNotEmpty)
+              ? errors.join(', ')
+              : (message ?? 'Failed to report sync status'),
+        );
+      }
+    } on TimeoutException {
+      throw Exception(_networkUnreachableMessage);
+    } on SocketException {
+      throw Exception(_networkUnreachableMessage);
+    } catch (e) {
+      if (e is Exception) {
+        rethrow;
+      }
+      throw Exception(_networkUnreachableMessage);
+    }
+  }
+
+  /// Calls POST /monitoring/heartbeat so the admin panel's "User Activity"
+  /// (Online/Idle/Offline) view reflects this device's live session,
+  /// mirroring the admin web panel's own Layout.tsx heartbeat sender.
+  /// [tabId] is a session-scoped identifier (there are no literal browser
+  /// tabs on mobile, but the backend's UserSession row is keyed on
+  /// (userId, tabId), so a stable per-app-install id plays the same role).
+  /// Best-effort: a missed heartbeat only means this device briefly shows
+  /// as Idle/Offline a little early, never a fatal error for the caller.
+  Future<void> sendHeartbeat({
+    required String tabId,
+    required bool interacted,
+    required String? authToken,
+  }) async {
+    try {
+      final url = '$baseUrl/monitoring/heartbeat';
+      final headers = {'Content-Type': 'application/json'};
+      if (authToken != null) {
+        headers['Authorization'] = 'Bearer $authToken';
+      }
+
+      _log('API REQUEST - Heartbeat: POST $url (tabId: $tabId)');
+
+      final response = await http
+          .post(
+            Uri.parse(url),
+            headers: headers,
+            body: jsonEncode({'tabId': tabId, 'interacted': interacted}),
+          )
+          .timeout(_requestTimeout);
+
+      _log('API RESPONSE - Heartbeat: ${response.statusCode}');
+
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        final jsonData = jsonDecode(response.body) as Map<String, dynamic>;
+        final errors = jsonData['errors'];
+        final message = jsonData['message'] as String?;
+        throw Exception(
+          (errors is List && errors.isNotEmpty)
+              ? errors.join(', ')
+              : (message ?? 'Failed to send heartbeat'),
+        );
+      }
+    } on TimeoutException {
+      throw Exception(_networkUnreachableMessage);
+    } on SocketException {
+      throw Exception(_networkUnreachableMessage);
+    } catch (e) {
+      if (e is Exception) {
+        rethrow;
+      }
+      throw Exception(_networkUnreachableMessage);
+    }
+  }
 }
