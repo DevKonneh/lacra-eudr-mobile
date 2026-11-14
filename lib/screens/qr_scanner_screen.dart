@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../routes/app_routes.dart';
+import 'farmer_detail_screen.dart';
 
 void _log(String message) {
   if (kDebugMode) {
@@ -65,8 +66,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
       _log('URL Host: ${Uri.parse(code).host}');
       _log('URL Path: ${Uri.parse(code).path}');
       _log('Full URL: $code');
-      _log('✅ Valid URL - Navigating to WebView');
-      _log('========================================');
 
       setState(() {
         _scannedUrl = code;
@@ -75,10 +74,37 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
       // Stop camera
       cameraController.stop();
 
-      // Navigate to webview
-      Navigator.of(
-        context,
-      ).pushReplacementNamed(AppRoutes.webview, arguments: code);
+      // A farmer's ID-card QR encodes the public profile URL
+      // (".../public/farmers/<uuid>"). That public route is what external
+      // systems like WHIMO/LACRA Trace scan anonymously (and now only ever
+      // get back the GeoID/geometry, never PII - see backend
+      // getPublicFarmer()). Inside our OWN app, an inspector is already
+      // authenticated, so instead of opening that same public URL in a
+      // bare, token-less WebView (which would make our app see the exact
+      // same anonymous GeoID-only response as WHIMO does), route straight
+      // to the native, authenticated FarmerDetailScreen - it already calls
+      // GET /api/farmers/:id with the inspector's Bearer token and renders
+      // the full farmer + farm details that should "already appear" when
+      // scanning from within the Farm Mapping Tools app.
+      final String? farmerId = type == 'farmer'
+          ? _extractFarmerId(code)
+          : null;
+
+      if (farmerId != null) {
+        _log('✅ Farmer QR recognised (id=$farmerId) - opening authenticated detail screen');
+        _log('========================================');
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => FarmerDetailScreen(farmerId: farmerId),
+          ),
+        );
+      } else {
+        _log('✅ Valid URL - Navigating to WebView');
+        _log('========================================');
+        Navigator.of(
+          context,
+        ).pushReplacementNamed(AppRoutes.webview, arguments: code);
+      }
     } else {
       _log('❌ Invalid QR Code - Not a valid URL');
       _log('Error: QR code does not contain a valid HTTP/HTTPS URL');
@@ -98,6 +124,20 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
     } catch (e) {
       return false;
     }
+  }
+
+  // Mirrors the backend's own farmer-QR detection regex
+  // (FarmerController.ts: qr.match(/farmers\/([a-f0-9-]{36})/i)) so a
+  // farmer's ID-card QR ("…/public/farmers/<uuid>") is recognised the same
+  // way here as it is server-side, regardless of host/protocol/env.
+  static final RegExp _farmerIdPattern = RegExp(
+    r'farmers/([a-f0-9-]{36})',
+    caseSensitive: false,
+  );
+
+  String? _extractFarmerId(String code) {
+    final match = _farmerIdPattern.firstMatch(code);
+    return match?.group(1);
   }
 
   void _handleBack() {
