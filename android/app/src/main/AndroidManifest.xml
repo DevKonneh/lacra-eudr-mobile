@@ -13,7 +13,7 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     
     <application
-        android:label="Lacra Inspector"
+        android:label="LACRA Farm Mapping Tools"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -43,10 +43,14 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
-        <!-- Google Maps API Key -->
+        <!-- Google Maps SDK for Android key.
+             Injected at build time from GOOGLE_MAPS_ANDROID_API_KEY (see
+             android/app/build.gradle.kts). The key must be restricted to
+             package com.lacrainspector.inspect plus the Play app-signing SHA-1.
+             Never commit a literal key here. -->
         <meta-data
             android:name="com.google.android.geo.API_KEY"
-            android:value="AIzaSyDjBhe0NHRAHbAF7-xK8OaCG1LgVIUoulo" />
+            android:value="${GOOGLE_MAPS_ANDROID_API_KEY}" />
         <!-- Required by the image_cropper plugin's Android implementation
              (uCrop) - used for cropping ID documents, farmer photo, and
              compliance document photos before upload. -->

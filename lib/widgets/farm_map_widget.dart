@@ -10,6 +10,8 @@ import 'package:image_picker/image_picker.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../services/gps_service.dart';
 import '../services/map_camera_memory_service.dart';
+import '../services/auth_service.dart';
+import '../services/api_service.dart';
 
 void _log(String message) {
   if (kDebugMode) {
@@ -94,33 +96,33 @@ class _FarmMapWidgetState extends State<FarmMapWidget> {
   List<Map<String, dynamic>> _searchResults = [];
   bool _isSearching = false;
   bool _showSearchResults = false;
-  // SECURITY NOTE: This key is also embedded natively in
-  // android/app/src/main/AndroidManifest.xml (com.google.android.geo.API_KEY),
-  // ios/Runner/Info.plist (GMSApiKey), and web/index.html (Maps JS SDK
-  // <script> tag) - the Google Maps SDK requires the literal key string in
-  // those platform files to even initialize, so it is NOT possible to fully
-  // "hide" this value from a compiled APK/IPA/web bundle; any Google Maps
-  // app ships its key visibly to the device by design.
+  /// Non-null when a search failed for a reason worth telling the inspector
+  /// (signed out, rate-limited, offline) rather than simply "no results".
+  String? _searchError;
+  /// Debounces the location-search field. The TextField fires onChanged on
+  /// EVERY keystroke, so without this a 12-character place name would issue 12
+  /// authenticated requests to the geocoding endpoint — enough to exhaust the
+  /// per-user rate limit during normal typing.
+  Timer? _searchDebounce;
+  // NOTE: there is deliberately NO Google API key in this app any more.
   //
-  // The real protection is RESTRICTING the key in Google Cloud Console
-  // (APIs & Services > Credentials):
-  //   - Android: restrict to this app's package name + release SHA-1
-  //     fingerprint (and the debug SHA-1 if you need debug builds to work)
-  //   - iOS: restrict to this app's bundle identifier
-  //   - Web: restrict to your deployed domain(s) via HTTP referrer
-  //   - API restriction: limit to only Maps SDK for Android/iOS, Maps
-  //     JavaScript API, and Geocoding API (the only ones this app calls)
-  // Without those restrictions, ANY copy of this key - extracted from the
-  // APK or the web page source - can be used against your project's
-  // billing from anywhere. Restricting it is a Cloud Console change, not
-  // a code change, and does not require a new app release.
+  // Place search used to call the Google Geocoding REST API straight from the
+  // device with an embedded key (String.fromEnvironment with a hardcoded
+  // defaultValue). That key shipped inside libapp.so, where it is trivially
+  // extractable, and **no API-key application restriction can protect a REST
+  // call made from a phone** — Android package-name restrictions apply only to
+  // the Maps SDK for Android. Every installed copy therefore carried an
+  // unrestricted, unlimited-billing credential.
   //
-  // --dart-define=GOOGLE_MAPS_API_KEY=... lets this value be swapped at
-  // build time (e.g. after rotating the key) without touching source.
-  static const String _googleMapsApiKey = String.fromEnvironment(
-    'GOOGLE_MAPS_API_KEY',
-    defaultValue: 'AIzaSyDjBhe0NHRAHbAF7-xK8OaCG1LgVIUoulo',
-  );
+  // Search now goes through LACRA's own authenticated, rate-limited backend
+  // endpoint (GET /api/geocoding/search). The key lives only in the server's
+  // environment (GOOGLE_GEOCODING_API_KEY), where it can also be IP-restricted.
+  //
+  // The Maps SDK for Android key is NOT here either: it is defined in
+  // AndroidManifest.xml as the ${GOOGLE_MAPS_ANDROID_API_KEY} placeholder and
+  // injected at build time by android/app/build.gradle.kts, then restricted in
+  // Google Cloud to package com.lacrainspector.inspect + the Play app-signing
+  // SHA-1.
 
   // Satellite imagery is the default base layer so the mapper can see real
   // ground cover (trees, cleared land, roads) while capturing boundary
@@ -140,6 +142,9 @@ class _FarmMapWidgetState extends State<FarmMapWidget> {
   bool _isAutoMapping = false;
   MappingMode _mappingMode = MappingMode.manual;
   final GpsService _gpsService = GpsService();
+  /// Used only to read the signed-in inspector's bearer token for the
+  /// server-side geocoding search (see _searchLocation).
+  final AuthService _authService = AuthService();
   double _currentAccuracy = 999.0;
   bool _gpsReady = false;
   Timer? _gpsMonitorTimer;
@@ -194,6 +199,7 @@ class _FarmMapWidgetState extends State<FarmMapWidget> {
     _positionStream?.cancel();
     _connectivitySubscription?.cancel();
     _cameraSaveDebounce?.cancel();
+    _searchDebounce?.cancel();
     super.dispose();
   }
 
@@ -274,27 +280,76 @@ class _FarmMapWidgetState extends State<FarmMapWidget> {
     });
 
     try {
-      // Use Google Geocoding API for location search
+      // Place search goes through LACRA's own backend, not Google directly.
+      // See the note above: the app no longer carries a Google API key, so
+      // this request is authenticated with the signed-in inspector's token
+      // and rate-limited server-side.
+      final token = await _authService.getToken();
+      if (token == null || token.isEmpty) {
+        _log('Location search skipped: no auth token in secure storage');
+        setState(() {
+          _searchResults = [];
+          _searchError = 'Please sign in again to search for places.';
+        });
+        return;
+      }
+
       final url = Uri.parse(
-        'https://maps.googleapis.com/maps/api/geocode/json?address=${Uri.encodeComponent(query)}&key=$_googleMapsApiKey',
+        '${ApiService.baseUrl}/geocoding/search?q=${Uri.encodeComponent(query)}',
       );
 
-      final response = await http.get(url);
-      final data = jsonDecode(response.body);
+      final response = await http.get(
+        url,
+        headers: {
+          'Accept': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+      ).timeout(const Duration(seconds: 12));
 
-      if (data['status'] == 'OK' && data['results'] != null) {
+      // HTTP 429 = per-user or per-IP limit hit. Surface it as a real message
+      // rather than "no results", which would falsely imply the place is not
+      // in the gazetteer.
+      if (response.statusCode == 429) {
+        _log('Location search rate-limited (429)');
         setState(() {
-          _searchResults = List<Map<String, dynamic>>.from(data['results']);
+          _searchResults = [];
+          _searchError = 'Too many searches just now. Please wait a moment.';
+        });
+        return;
+      }
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) {
+        setState(() {
+          _searchResults = [];
+        });
+        return;
+      }
+
+      // The backend mirrors Google's own shape inside `data`:
+      //   { status: true, data: { status: 'OK', results: [...] } }
+      final data = decoded['data'] is Map ? decoded['data'] as Map : decoded;
+      final rawResults = data['results'];
+
+      if (data['status'] == 'OK' && rawResults is List) {
+        setState(() {
+          _searchResults = rawResults
+              .whereType<Map>()
+              .map((r) => Map<String, dynamic>.from(r))
+              .toList();
+          _searchError = null;
         });
       } else {
         setState(() {
           _searchResults = [];
+          _searchError = null;
         });
       }
     } catch (e) {
       _log('Error searching location: $e');
       setState(() {
         _searchResults = [];
+        _searchError = 'Could not search for places. Check your connection.';
       });
     } finally {
       setState(() {
@@ -304,9 +359,16 @@ class _FarmMapWidgetState extends State<FarmMapWidget> {
   }
 
   void _selectSearchResult(Map<String, dynamic> result) {
-    final location = result['geometry']['location'];
-    final lat = location['lat'] as double;
-    final lng = location['lng'] as double;
+    final geometry = result['geometry'];
+    final location = geometry is Map ? geometry['location'] : null;
+    if (location is! Map) return;
+
+    // JSON numbers decode as int when they have no fractional part (e.g. a
+    // latitude of exactly 6), so an unchecked `as double` would throw on a
+    // perfectly valid result. Parse via num instead.
+    final lat = (location['lat'] as num?)?.toDouble();
+    final lng = (location['lng'] as num?)?.toDouble();
+    if (lat == null || lng == null) return;
 
     _mapController?.animateCamera(
       CameraUpdate.newLatLngZoom(LatLng(lat, lng), 16.0),
@@ -315,6 +377,7 @@ class _FarmMapWidgetState extends State<FarmMapWidget> {
     setState(() {
       _searchController.text = result['formatted_address'] as String;
       _showSearchResults = false;
+      _searchError = null;
     });
   }
 
@@ -1271,11 +1334,19 @@ class _FarmMapWidgetState extends State<FarmMapWidget> {
                       ),
                       onChanged: (value) {
                         if (value.isNotEmpty) {
-                          _searchLocation(value);
+                          // Debounce: wait for a pause in typing before
+                          // spending a rate-limited geocoding request.
+                          _searchDebounce?.cancel();
+                          _searchDebounce = Timer(
+                            const Duration(milliseconds: 500),
+                            () => _searchLocation(value),
+                          );
                         } else {
+                          _searchDebounce?.cancel();
                           setState(() {
                             _searchResults = [];
                             _showSearchResults = false;
+                            _searchError = null;
                           });
                         }
                       },
@@ -1322,6 +1393,39 @@ class _FarmMapWidgetState extends State<FarmMapWidget> {
                             onTap: () => _selectSearchResult(result),
                           );
                         },
+                      ),
+                    ),
+
+                  // Search failure (signed out / rate-limited / offline).
+                  // Shown instead of silently returning "no results", which
+                  // would wrongly suggest the place isn't in the gazetteer.
+                  if (_searchError != null && !_isSearching)
+                    Container(
+                      margin: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF3E0),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFFFB74D)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.info_outline,
+                            size: 18,
+                            color: Color(0xFFE65100),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _searchError!,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                color: Color(0xFFE65100),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
 

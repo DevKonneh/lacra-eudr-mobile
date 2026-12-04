@@ -1,8 +1,9 @@
-gradle-wrapper.jar
+# The Gradle wrapper IS committed on purpose. CI (and any fresh clone) needs
+# gradlew + gradle/wrapper/gradle-wrapper.jar to run the build; when these were
+# ignored, `flutter build appbundle` failed on a clean checkout. The wrapper
+# pins Gradle 8.14 (android/gradle/wrapper/gradle-wrapper.properties).
 /.gradle
 /captures/
-/gradlew
-/gradlew.bat
 /local.properties
 GeneratedPluginRegistrant.java
 .cxx/
