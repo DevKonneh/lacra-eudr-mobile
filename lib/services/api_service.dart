@@ -1001,36 +1001,62 @@ class ApiService {
         '(${farms.length} farm(s) attached)',
       );
 
+      // Hoisted so the request size can be reported on failure: the queue's
+      // lastError is the only diagnostic an admin gets for a stuck device.
+      final body = jsonEncode({
+        'farmer': farmer,
+        'farms': farms,
+        if (clientRecordId != null) 'clientRecordId': clientRecordId,
+      });
+
       final response = await http
           .post(
             Uri.parse(url),
             headers: headers,
-            body: jsonEncode({
-              'farmer': farmer,
-              'farms': farms,
-              if (clientRecordId != null) 'clientRecordId': clientRecordId,
-            }),
+            body: body,
           )
           .timeout(_requestTimeout);
 
       _log('API RESPONSE - Offline Sync Farmer: ${response.statusCode}');
 
-      final jsonData = jsonDecode(response.body) as Map<String, dynamic>;
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        return jsonData;
-      } else {
-        final errors = jsonData['errors'];
-        final message = jsonData['message'] as String?;
-        throw Exception(
-          (errors is List && errors.isNotEmpty)
-              ? errors.join(', ')
-              : (message ?? 'Failed to sync farmer'),
-        );
+      // Decode defensively: a non-JSON error body (Express's default HTML
+      // 413 page, a proxy error page, or an empty body) must NOT be turned
+      // into "network unreachable" — that is how a real server-side rejection
+      // got misreported as a connectivity problem in the first place.
+      Map<String, dynamic>? jsonData;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) jsonData = decoded;
+      } catch (_) {
+        jsonData = null;
       }
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return jsonData ?? <String, dynamic>{};
+      }
+
+      // Pinpoint every failure instead of guessing. The queue's lastError is
+      // the ONLY diagnostic an admin has for a stuck device, so it must carry
+      // the status code, the server's own message, and the request size —
+      // without that, "oversized" and "network" are indistinguishable and
+      // limits get changed for the wrong reason.
+      final errors = jsonData?['errors'];
+      final serverMessage = jsonData?['message'] as String?;
+      final detail = (errors is List && errors.isNotEmpty)
+          ? errors.join(', ')
+          : (serverMessage ?? response.body.trim().replaceAll(RegExp(r'\s+'), ' '));
+      final sizeKb = utf8.encode(body).length ~/ 1024;
+      final trimmed =
+          detail.isEmpty ? 'no response body' : detail.substring(0, detail.length < 300 ? detail.length : 300);
+
+      throw Exception(
+        'HTTP ${response.statusCode}'
+        '${sizeKb > 0 ? ' (request ${sizeKb}KB)' : ''}: $trimmed',
+      );
     } on TimeoutException {
-      throw Exception(_networkUnreachableMessage);
+      throw Exception('Timeout (no response within ${_requestTimeout.inSeconds}s): $_networkUnreachableMessage');
     } on SocketException {
-      throw Exception(_networkUnreachableMessage);
+      throw Exception('SocketException: $_networkUnreachableMessage');
     } catch (e) {
       if (e is Exception) {
         rethrow;
