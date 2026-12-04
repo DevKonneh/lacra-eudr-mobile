@@ -42,6 +42,34 @@ class ApiService {
 
   static const String baseUrl = _productionBaseUrl;
 
+  // --- Client build identity sent with sync traffic -----------------------
+  // Compiled in at build time via --dart-define, so the release workflow can
+  // stamp the exact version it built:
+  //   --dart-define=APP_VERSION_NAME=1.0.4 --dart-define=APP_VERSION_CODE=7
+  //
+  // Both default to the EMPTY string on purpose. A build that was not given
+  // these defines (including every APK already installed on a phone) reports
+  // nothing rather than a wrong or hardcoded version, and the backend records
+  // "unknown" - which is the honest answer when there is no evidence.
+  //
+  // This is a compile-time constant, not a package lookup, so it adds no
+  // dependency and cannot fail at runtime.
+  static const String _appVersionName = String.fromEnvironment('APP_VERSION_NAME');
+  static const String _appVersionCode = String.fromEnvironment('APP_VERSION_CODE');
+
+  /// Build-identity headers for sync requests, omitted entirely when the build
+  /// did not stamp a version (see [_appVersionName]).
+  static Map<String, String> get _appVersionHeaders {
+    final headers = <String, String>{};
+    if (_appVersionName.isNotEmpty) {
+      headers['X-App-Version-Name'] = _appVersionName;
+    }
+    if (_appVersionCode.isNotEmpty) {
+      headers['X-App-Version-Code'] = _appVersionCode;
+    }
+    return headers;
+  }
+
   /// Debug-only logger. Never prints in release builds and never logs
   /// sensitive values like the Authorization header or password fields.
   static void _log(String message) {
@@ -131,6 +159,11 @@ class ApiService {
       );
 
       // Add headers
+      // The build-identity headers go on the MULTIPART registration too, not
+      // just the JSON sync paths: this is the request that actually carries
+      // photos, so it is the one whose failures ("photos too large") most need
+      // to be attributable to a specific installed build.
+      request.headers.addAll(_appVersionHeaders);
       if (authToken != null) {
         request.headers['Authorization'] = 'Bearer $authToken';
       }
@@ -991,7 +1024,10 @@ class ApiService {
   }) async {
     try {
       final url = '$baseUrl/farmers/offline-sync';
-      final headers = {'Content-Type': 'application/json'};
+      final headers = <String, String>{
+        'Content-Type': 'application/json',
+        ..._appVersionHeaders,
+      };
       if (authToken != null) {
         headers['Authorization'] = 'Bearer $authToken';
       }
@@ -1093,7 +1129,10 @@ class ApiService {
   }) async {
     try {
       final url = '$baseUrl/offline-submissions/report';
-      final headers = {'Content-Type': 'application/json'};
+      final headers = <String, String>{
+        'Content-Type': 'application/json',
+        ..._appVersionHeaders,
+      };
       if (authToken != null) {
         headers['Authorization'] = 'Bearer $authToken';
       }
