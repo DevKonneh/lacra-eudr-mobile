@@ -98,7 +98,7 @@ if (releaseBuildRequested) {
 // placeholder so no literal key ever lives in source control.
 //
 // The key must be restricted in Google Cloud to:
-//   - Android app package: com.lacrainspector.inspect
+//   - Android app package: lr.gov.lacra.farmmapping
 //   - SHA-1 of the Play app-signing certificate
 // ---------------------------------------------------------------------------
 val googleMapsAndroidApiKey: String =
@@ -136,7 +136,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.lacrainspector.inspect"
+        applicationId = "lr.gov.lacra.farmmapping"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
