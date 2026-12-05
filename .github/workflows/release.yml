@@ -31,7 +31,7 @@ name: Release AAB (Play)
 #   ANDROID_KEY_ALIAS                  key alias inside the keystore
 #   ANDROID_KEY_PASSWORD               key password
 #   GOOGLE_MAPS_ANDROID_API_KEY        Maps SDK for Android key, restricted to
-#                                      com.lacrainspector.inspect + Play app-signing SHA-1
+#                                      lr.gov.lacra.farmmapping + Play app-signing SHA-1
 #   EXPECTED_UPLOAD_CERT_SHA256        SHA-256 of the upload certificate, colon
 #                                      separated (what the keystore must contain)
 #
@@ -61,7 +61,7 @@ env:
 
   # The bundle is only valid for Play if it is exactly this identity.
   # Compared against values read from the BUILT .aab, never against pubspec.
-  REQUIRED_PACKAGE: com.lacrainspector.inspect
+  REQUIRED_PACKAGE: lr.gov.lacra.farmmapping
   REQUIRED_VERSION_NAME: "1.0.4"
   REQUIRED_VERSION_CODE: "7"
 
