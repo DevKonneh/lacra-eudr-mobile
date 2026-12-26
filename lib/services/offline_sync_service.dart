@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,7 +19,8 @@ import 'auth_service.dart';
 /// is required to enqueue an item, so registration can never be blocked by
 /// network state.
 class OfflineSyncService {
-  static const String _storageKey = 'pending_farmer_sync_queue';
+  static final Random _secureRandom = Random.secure();
+  static const String _storageKey = 'phase3a_synthetic_pending_farmer_sync_queue';
 
   final ApiService _apiService = ApiService();
   final AuthService _authService = AuthService();
@@ -98,7 +100,7 @@ class OfflineSyncService {
         farmPayload['location'] != null;
 
     final item = PendingSyncItem(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      id: 'phase3a-${List.generate(16, (_) => _secureRandom.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}',
       farmer: _buildFarmerPayload(data),
       farms: hasUsableFarm ? [farmPayload] : [],
       createdAt: DateTime.now(),
@@ -179,6 +181,7 @@ class OfflineSyncService {
         await _apiService.syncFarmerOffline(
           farmer: item.farmer,
           farms: item.farms,
+          clientRecordId: item.id,
           authToken: token,
         );
         synced++;
@@ -201,3 +204,4 @@ class OfflineSyncService {
     );
   }
 }
+
