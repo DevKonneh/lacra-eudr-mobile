@@ -1,0 +1,43 @@
+name: Phase 3A synthetic mobile identity smoke (staging only)
+on:
+  push:
+    branches:
+      - staging/phase3a-identity
+    paths:
+      - '.github/workflows/phase3a-smoke.yml'
+      - 'phase3a_mobile_pilot.dart'
+      - 'lib/models/pending_sync_item.dart'
+      - 'lib/services/api_service.dart'
+      - 'lib/services/offline_sync_service.dart'
+permissions:
+  contents: read
+jobs:
+  synthetic-queue:
+    if: github.ref == 'refs/heads/staging/phase3a-identity'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact staging commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify branch and stage-only URL
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/staging/phase3a-identity
+          grep -q 'https://lacra-cmis-stage-api.onrender.com/api' lib/services/api_service.dart
+          ! grep -q 'lacra-eudr-backend.onrender.com' lib/services/api_service.dart
+          grep -q 'clientRecordId: item.id' lib/services/offline_sync_service.dart
+          grep -q 'phase3a_synthetic_pending_farmer_sync_queue' lib/services/offline_sync_service.dart
+      - name: Set up Flutter (same SDK as existing release workflow)
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+      - name: Resolve existing project dependencies
+        run: flutter pub get
+      - name: Analyze changed mobile client and pilot files
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings phase3a_mobile_pilot.dart lib/models/pending_sync_item.dart lib/services/api_service.dart lib/services/offline_sync_service.dart
+      - name: Run actual synthetic queue model without networking
+        run: dart run phase3a_mobile_pilot.dart --dry-run
