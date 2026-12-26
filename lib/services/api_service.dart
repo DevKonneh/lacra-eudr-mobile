@@ -7,16 +7,11 @@ import '../models/farmer_registration_model.dart';
 import '../models/farmer_record_model.dart';
 
 class ApiService {
-  // LACRA EUDR backend, deployed on Render.com (Docker web service + managed
-  // Postgres). Used by both native Android/iOS builds and the Flutter Web
-  // preview — the backend's CORS config (see src/index.ts on the server)
-  // explicitly allows any *.onrender.com origin plus a configurable list of
-  // extra origins via the CORS_EXTRA_ORIGINS env var, so a single base URL
-  // works for every platform without needing a separate web-preview URL.
-  static const String _productionBaseUrl =
-      'https://lacra-eudr-backend.onrender.com/api';
-
-  static const String baseUrl = _productionBaseUrl;
+  // Phase 3A staging branch ONLY. Normal app writes remain disabled by
+  // the server guard. Do not release/install over the production app.
+  // The standalone synthetic harness is the live verification path.
+  static const String baseUrl =
+      'https://lacra-cmis-stage-api.onrender.com/api';
 
   /// Debug-only logger. Never prints in release builds and never logs
   /// sensitive values like the Authorization header or password fields.
@@ -431,9 +426,13 @@ class ApiService {
   Future<Map<String, dynamic>> syncFarmerOffline({
     required Map<String, dynamic> farmer,
     required List<Map<String, dynamic>> farms,
+    required String clientRecordId,
     required String? authToken,
   }) async {
     try {
+      if (clientRecordId.trim().isEmpty) {
+        throw ArgumentError('A stable offline clientRecordId is required');
+      }
       final url = '$baseUrl/farmers/offline-sync';
       final headers = {'Content-Type': 'application/json'};
       if (authToken != null) {
@@ -448,7 +447,11 @@ class ApiService {
       final response = await http.post(
         Uri.parse(url),
         headers: headers,
-        body: jsonEncode({'farmer': farmer, 'farms': farms}),
+        body: jsonEncode({
+          'clientRecordId': clientRecordId,
+          'farmer': farmer,
+          'farms': farms,
+        }),
       );
 
       _log('API RESPONSE - Offline Sync Farmer: ${response.statusCode}');
@@ -473,3 +476,4 @@ class ApiService {
     }
   }
 }
+
