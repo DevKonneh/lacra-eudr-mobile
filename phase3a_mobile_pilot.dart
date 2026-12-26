@@ -5,6 +5,7 @@
 // No real farmer records, production URL, photos, or credentials in this file.
 import 'dart:convert';
 import 'dart:io';
+import 'lib/models/pending_sync_item.dart';
 const stage = 'https://lacra-cmis-stage-api.onrender.com';
 const fixture = {
   'mode': 'synthetic-only',
@@ -38,11 +39,20 @@ Future<Map<String,dynamic>> sync(HttpClient c, String gate, String jwt, String b
 }
 Future<void> main(List<String> args) async {
   require(args.length == 1 && ['--dry-run','--live-synthetic'].contains(args[0]),'EXPLICIT_MODE_REQUIRED');
-  // Queue persistence and replay are simulated using one serialized item,
-  // the same PendingSyncItem.id principle used by Farm Mapping.
-  final queue = jsonEncode(fixture);
-  final saved = jsonDecode(queue) as Map<String,dynamic>;
-  require(saved['clientRecordId'] == fixture['clientRecordId'],'OFFLINE_ID_NOT_PERSISTED');
+  // Exercise the actual mobile queue model, round-tripping its persisted
+  // JSON exactly as SharedPreferences does without touching any device data.
+  final item = PendingSyncItem(
+    id: fixture['clientRecordId'] as String,
+    farmer: Map<String,dynamic>.from(fixture['farmer'] as Map),
+    farms: (fixture['farms'] as List).map((f) => Map<String,dynamic>.from(f as Map)).toList(),
+    createdAt: DateTime.utc(2026,12,26),
+  );
+  final serialized = jsonEncode(item.toJson());
+  final saved = PendingSyncItem.fromJson(jsonDecode(serialized) as Map<String,dynamic>);
+  require(saved.id == item.id && saved.createdAt == item.createdAt,'OFFLINE_ID_NOT_PERSISTED');
+  final queue = jsonEncode({'mode':'synthetic-only','clientRecordId':saved.id,
+    'farmer':saved.farmer,'farms':saved.farms});
+  require(queue == jsonEncode(fixture),'QUEUE_REPLAY_PAYLOAD_CHANGED');
   if (args[0] == '--dry-run') {
     stdout.writeln('PHASE3A MOBILE FIXTURE CHECK PASS');
     return;
